@@ -1,58 +1,51 @@
 #!/usr/bin/env node
-import { readFileSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+import fs from 'fs';
 
-// Load .env manually
+const CURATED_PATH = '/tmp/eventfinder-flyer-curated.json';
+
+// Read env from .env file (agent never sees credentials — only uses them)
 function loadEnv() {
   try {
-    const envPath = join(__dirname, '..', '.env');
-    const content = readFileSync(envPath, 'utf8');
-    for (const line of content.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eq = trimmed.indexOf('=');
-      if (eq < 0) continue;
-      const key = trimmed.slice(0, eq).trim();
-      const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-      if (key && !process.env[key]) process.env[key] = val;
+    const envPath = new URL('../.env', import.meta.url).pathname;
+    const lines = fs.readFileSync(envPath, 'utf8').split('\n');
+    for (const line of lines) {
+      const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
+      if (m && !process.env[m[1]]) {
+        process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+      }
     }
-  } catch {}
+  } catch {
+    // .env not present — rely on process.env already set
+  }
 }
-
 loadEnv();
 
 const WEBHOOK_URL = process.env.DISCORD_FLYERS_WEBHOOK_URL;
+
 if (!WEBHOOK_URL) {
-  console.warn('WARNING: DISCORD_FLYERS_WEBHOOK_URL not set — skipping Discord post');
+  console.warn('Warning: DISCORD_FLYERS_WEBHOOK_URL is not set. Skipping Discord post.');
   process.exit(0);
 }
 
-const curated = JSON.parse(readFileSync('/tmp/eventfinder-flyer-curated.json', 'utf8'));
+const curated = JSON.parse(fs.readFileSync(CURATED_PATH, 'utf8'));
 
-// Category config: emoji, color, priority order for posting (lowest first)
-const CATEGORY_CONFIG = {
-  'Beverages': { emoji: '🥤', color: 3447003 },
-  'Pantry':    { emoji: '🥫', color: 10070709 },
-  'Bakery':    { emoji: '🍞', color: 16744272 },
-  'Frozen':    { emoji: '🧊', color: 5592575 },
-  'Dairy':     { emoji: '🧀', color: 16766720 },
-  'Produce':   { emoji: '🥬', color: 5763719 },
-  'Meat & Seafood': { emoji: '🥩', color: 15158332 },
-};
-
-// Staple keywords for highlights
-const STAPLE_PATTERNS = [
-  /chicken thigh/i, /boneless skinless/i, /classico/i, /tomato sauce/i,
-  /scotch bonnet/i, /\bpepper\b/i, /\bmilk\b/i, /\beggs\b/i, /\bbutter\b/i,
-  /siggi/i, /gorgonzola/i, /balderson/i, /swiss delice/i, /dark chocolate/i,
-  /que pasa/i, /corn chip/i, /no name flour/i, /\bflour\b/i,
-];
+async function postToDiscord(payload) {
+  const res = await fetch(WEBHOOK_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Discord webhook failed: ${res.status} ${text}`);
+  }
+  // Respect rate limit
+  await new Promise(r => setTimeout(r, 500));
+}
 
 function formatItem(item) {
-  let line = `• **${item.name}**`;
+  let line = `• ${item.name}`;
   if (item.brand) line += ` (${item.brand})`;
   line += ` — **${item.price}**`;
   if (item.original_price) line += ` ~~${item.original_price}~~`;
@@ -64,107 +57,105 @@ function formatItem(item) {
   return line;
 }
 
-function formatItemHighlight(item) {
-  let line = `• **${item.name}**`;
+function formatHighlightItem(item) {
+  let line = `• ${item.name}`;
   if (item.brand) line += ` (${item.brand})`;
   line += ` — **${item.price}**`;
-  if (item.original_price) line += ` ~~${item.original_price}~~`;
-  if (item.discount) {
-    line += ` (${item.discount}% off)`;
+  if (item.original_price) {
+    line += ` ~~${item.original_price}~~`;
+    if (item.discount_pct > 0) line += ` (${item.discount_pct}% off)`;
   }
   line += ` @ ${item.store}`;
   return line;
 }
 
-async function postToDiscord(payload) {
-  const resp = await fetch(WEBHOOK_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(`Discord API error ${resp.status}: ${text}`);
-  }
-  // Rate limit: Discord allows ~5 messages per 2 seconds per webhook
-  await new Promise(r => setTimeout(r, 500));
-}
+const CATEGORY_ICONS = {
+  'Meat & Seafood': '🥩',
+  'Produce': '🥬',
+  'Dairy': '🧀',
+  'Bakery': '🍞',
+  'Frozen': '🧊',
+  'Pantry': '🥫',
+  'Beverages': '🥤',
+};
 
-// Collect highlights: items matching staples, sorted by discount
-const allItems = Object.values(curated.categories).flat();
-const highlights = allItems
-  .filter(item => item.isStaple || STAPLE_PATTERNS.some(p => p.test(item.name + ' ' + (item.brand || ''))))
-  .sort((a, b) => (b.discount || 0) - (a.discount || 0))
-  .slice(0, 10);
+const CATEGORY_COLORS = {
+  'Meat & Seafood': 15158332,  // red
+  'Produce': 3066993,          // green
+  'Dairy': 16776960,           // yellow
+  'Bakery': 15105570,          // orange
+  'Frozen': 3447003,           // blue
+  'Pantry': 10181046,          // purple
+  'Beverages': 1752220,        // teal
+};
 
-const totalItems = allItems.length;
-const storeSet = new Set(allItems.map(i => i.store));
-const totalStores = storeSet.size;
+// Count totals
+const totalItems = Object.values(curated.categories).reduce((a, c) => a + c.length, 0);
+const totalStores = new Set(
+  Object.values(curated.categories).flat().map(i => i.store)
+).size;
 
-// Phase 3: Post in order (lowest priority first so Discord shows highest last / at top when scrolling up)
-let postCount = 0;
+// Post order: header, low-priority, mid, high, highlights
+const POST_ORDER = ['Beverages', 'Pantry', 'Bakery', 'Frozen', 'Dairy', 'Produce', 'Meat & Seafood'];
 
 // 1. Header message
 await postToDiscord({
   content: `🛒 **Flyer Deals** — ${totalItems} deals from ${totalStores} stores · ${curated.date}`,
 });
-postCount++;
+console.log('Posted header');
 
-// 2. Category embeds (lowest to highest priority)
-const orderedCategories = [
-  'Beverages', 'Pantry', 'Bakery', 'Frozen', 'Dairy', 'Produce', 'Meat & Seafood'
-];
-
-for (const catName of orderedCategories) {
-  const items = curated.categories[catName];
+// 2. Category embeds (in post order)
+for (const cat of POST_ORDER) {
+  const items = curated.categories[cat];
   if (!items || items.length === 0) continue;
-  const cfg = CATEGORY_CONFIG[catName] || { emoji: '📦', color: 0 };
 
-  const lines = items.map(item => formatItem(item));
-  const MAX_EMBED_CHARS = 4000;
-  let chunk = [];
-  let chunkLen = 0;
+  const icon = CATEGORY_ICONS[cat] || '🏪';
+  const color = CATEGORY_COLORS[cat] || 0x95a5a6;
+  const lines = items.map(formatItem);
 
+  // Split into chunks of max 4096 chars
+  const chunks = [];
+  let current = '';
   for (const line of lines) {
-    if (chunkLen + line.length + 1 > MAX_EMBED_CHARS && chunk.length > 0) {
-      await postToDiscord({
-        embeds: [{
-          title: cfg.emoji + ' ' + catName,
-          color: cfg.color,
-          description: chunk.join('\n'),
-        }]
-      });
-      postCount++;
-      chunk = [];
-      chunkLen = 0;
+    if ((current + '\n' + line).length > 4000) {
+      if (current) chunks.push(current);
+      current = line;
+    } else {
+      current = current ? current + '\n' + line : line;
     }
-    chunk.push(line);
-    chunkLen += line.length + 1;
   }
+  if (current) chunks.push(current);
 
-  if (chunk.length > 0) {
+  for (let i = 0; i < chunks.length; i++) {
+    const title = chunks.length > 1 ? `${icon} ${cat} (${i + 1}/${chunks.length})` : `${icon} ${cat}`;
     await postToDiscord({
-      embeds: [{
-        title: cfg.emoji + ' ' + catName,
-        color: cfg.color,
-        description: chunk.join('\n'),
-      }]
+      embeds: [{ title, color, description: chunks[i] }],
     });
-    postCount++;
   }
+  console.log(`Posted ${cat}`);
 }
 
-// 3. Highlights embed (bottom — seen first in Discord)
+// 3. Highlights embed — staples + highest discount items
+const allItems = Object.values(curated.categories).flat();
+const highlights = allItems
+  .filter(i => i.is_staple || i.discount_pct >= 25)
+  .sort((a, b) => {
+    if (a.is_staple && !b.is_staple) return -1;
+    if (!a.is_staple && b.is_staple) return 1;
+    return b.discount_pct - a.discount_pct;
+  })
+  .slice(0, 10);
+
 if (highlights.length > 0) {
-  const description = highlights.map(item => formatItemHighlight(item)).join('\n');
+  const description = highlights.map(formatHighlightItem).join('\n');
   await postToDiscord({
     embeds: [{
       title: '⭐ Highlights — This Week\'s Best Deals',
       color: 16766720,
       description,
-    }]
+    }],
   });
-  postCount++;
+  console.log('Posted highlights');
 }
 
-console.log('Posted ' + postCount + ' messages to Discord');
+console.log('✅ Discord posting complete');

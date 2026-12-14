@@ -1,235 +1,325 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync } from 'fs';
+import fs from 'fs';
 
-const RAW_PATH = '/tmp/eventfinder-flyer-batch-flipp.json';
-const OUT_PATH = '/tmp/eventfinder-flyer-curated.json';
+const RAW_INPUT = '/tmp/eventfinder-flyer-batch-flipp.json';
+const CURATED_OUTPUT = '/tmp/eventfinder-flyer-curated.json';
 
+const batch = JSON.parse(fs.readFileSync(RAW_INPUT, 'utf8'));
+
+// Stores to skip entirely (non-food / alcohol)
 const SKIP_STORES = new Set([
   'Canadian Tire',
-  'London Drugs',
   'Co-op Wine Spirits Beer',
   'Sobeys & Safeway Liquor',
-  'Shoppers Drug Mart',
-  'Sobeys', // duplicate of Safeway
 ]);
 
-// Keywords that indicate non-food / items to skip
-const SKIP_PATTERNS = [
-  /\b(battery|batteries|charger|cable|usb|hdmi|remote|bulb|light|lamp|vacuum|blender|toaster|coffee maker|air fryer|kettle|appliance|electronics|gadget)\b/i,
-  /\b(shampoo|conditioner|razor|shave|toothbrush|toothpaste|deodorant|perfume|cologne|fragrance|lotion|moisturizer|sunscreen|cosmetic|makeup|mascara|lipstick|nail polish|skincare|beauty product|bath product)\b/i,
-  /\b(diaper|baby food|formula|wipe|pacifier|stroller|car seat)\b/i,
-  /\b(cat food|dog food|pet food|kibble|litter|treat for (cats|dogs))\b/i,
-  /\b(laundry|detergent|fabric softener|dryer sheet|dishwasher pod|dish soap|cleaner|bleach|mop|broom|sponge|garbage bag|trash bag|zip-lock|ziploc)\b/i,
-  /\b(vitamin|supplement|probiotic|omega|zinc|magnesium|melatonin|advil|tylenol|ibuprofen|medication|pharmacy|drug)\b/i,
-  /\b(toilet paper|paper towel|tissue|facial tissue)\b/i,
-  /\b(slipper|shoe|clothing|apparel|jacket|sweater|hoodie|sock|underwear|gift set)\b/i,
-  /\b(toy|game|puzzle|book|dvd|cd|plant|flower|wrapping|decoration|ornament|christmas tree)\b/i,
-  /\b(whisky|whiskey|vodka|rum|gin|tequila|brandy|cognac|liqueur|spirits|beer|lager|ale|cider|wine|champagne|prosecco|mead|cooler)\b/i,
-  /\b(dinnerware|serveware|drinkware|waterbottle|water bottle|tea towel|kitchen towel|dish towel|cookware|bakeware|cutting board|utensil|flatware|silverware)\b/i,
-  /bath (product|set|gift)|beauty (product|set|gift)|\bspa\b/i,
-  /\b(foil|parchment paper|cling wrap|plastic wrap|wax paper|butcher paper)\b/i,
-  /\bplush\b|\bstuffed animal\b|\bteddy bear\b/i,
-  /gift set|holiday set|beauty set/i,
-  /\b(covergirl|maybelline|revlon|loreal|l'oreal|noxzema|olay|dove|axe|dove|pantene|herbal essence|old spice)\b/i,
-  /\bmilk.?bone\b|\bdog treat\b|\bcat treat\b|\bpet treat\b/i,
-  /peanut butter(?! cup).*cluster|cluster.*peanut butter/i,
+// Sobeys → deduplicate in favour of Safeway
+const SOBEYS_ALIAS = 'Sobeys';
+const SAFEWAY_NAME = 'Safeway';
+
+// Keywords that mark an item as non-food (drop these)
+const NON_FOOD_PATTERNS = [
+  /pharmacy|pharmacist/i,
+  /shampoo|conditioner|hair\s+(dye|colour|color|gel|spray|mask)|hair\s+care/i,
+  /toothpaste|toothbrush|mouthwash|dental\s+floss|oral\s+b|colgate|crest/i,
+  /deodorant|antiperspirant|body\s+wash|body\s+lotion|soap\s+(bar|liquid)|hand\s+soap/i,
+  /mascara|foundation|lipstick|blush|eyeshadow|concealer|makeup|cosmetic/i,
+  /sunscreen|spf|skincare|moisturizer|face\s+(wash|cream|mask|lotion)/i,
+  /diaper|baby\s+(formula|food|wipes|lotion|shampoo)|pampers|huggies|puree\b/i,
+  /pet\s+(food|treat|toy|litter)|dog\s+(food|treat)|cat\s+(food|treat|litter)|purina|pedigree|whiskas/i,
+  /laundry\s+(detergent|pod|sheet)|tide\s+pod|dryer\s+sheet|fabric\s+softener/i,
+  /dish\s+(soap|detergent|pod)|cascade\s+pod/i,
+  /toilet\s+paper|paper\s+towel|kleenex|tissue/i,
+  /vitamin\s+[a-z]+|supplement|probiotic\s+capsule|omega[\s-]?3\s+capsule|fish\s+oil\s+capsule/i,
+  /advil|tylenol|ibuprofen|acetaminophen|medication|cold\s+(remedy|medicine)/i,
+  /razor|shave|gillette|schick/i,
+  /garbage\s+(bag|bin)|trash\s+bag|recycling\s+bag/i,
+  /candle|air\s+freshener|febreze|wax\s+melt/i,
+  /notebook|pen\b|pencil|school\s+supply/i,
+  /greeting\s+card|gift\s+(wrap|bag|box)/i,
+  /battery|batteries|flashlight|light\s+bulb/i,
+  /cleaning\s+(wipe|spray|product)|bleach|disinfectant|lysol|windex/i,
+  /alcohol|beer\s+\d|wine\s+\d|cider\s+\d|\bspirits?\b|\bwhisk(e?y)\b|\bvodka\b|\brum\b|\bgin\b|\btequila\b/i,
+  /tobacco|cigarette|vape|e-cigarette/i,
+  /motor\s+oil|tire|automotive/i,
+  /paint\b|hardware|tool\b|drill\b|saw\b/i,
+  /toy\b|lego|game\s+controller|gaming|console/i,
+  /clothing|apparel|shirt|pants|jacket|shoes|boots/i,
+  /kitchenware|cookware|pot\s+set|pan\s+set|blender|toaster|appliance/i,
+  /television|tv\b|laptop|tablet|phone|headphone|speaker\b/i,
 ];
 
-// Staples from preferences (lowercase for matching)
-const STAPLES = [
-  { pattern: /chicken thigh/i, label: 'Chicken Thighs' },
-  { pattern: /classico/i, label: 'Classico Sauce' },
-  { pattern: /scotch bonnet|bell pepper|jalapen|habanero|chili pepper/i, label: 'Peppers' },
-  { pattern: /\bmilk\b/i, label: 'Milk' },
-  { pattern: /\beggs?\b/i, label: 'Eggs' },
-  { pattern: /\bbutter\b/i, label: 'Butter' },
-  { pattern: /siggi/i, label: "Siggi's Yogurt" },
-  { pattern: /gorgonzola/i, label: 'Gorgonzola' },
-  { pattern: /balderson/i, label: "Balderson's Cheddar" },
-  { pattern: /swiss delice/i, label: 'Swiss Delice' },
-  { pattern: /que pasa/i, label: 'Que Pasa Chips' },
-  { pattern: /no name.*flour|flour.*no name/i, label: 'No Name Flour' },
+// Keywords that positively identify food categories
+const CATEGORIES = {
+  'Meat & Seafood': [
+    /chicken\s*(breast|thigh|leg|wing|drum|strip|tender|cutlet|whole|roast|boneless|skinless)/i,
+    /ground\s+(beef|turkey|chicken|pork|lamb)/i,
+    /beef\s*(steak|roast|brisket|ribs|tenderloin|sirloin|blade|chuck|flank|short\s*rib)/i,
+    /steak/i,
+    /pork\s*(chop|loin|tenderloin|ribs|belly|shoulder|roast|back)/i,
+    /bacon/i,
+    /sausage|bratwurst|chorizo|salami|pepperoni/i,
+    /salmon|halibut|cod|tilapia|tuna\s*(steak|fillet)|shrimp|prawn|scallop|crab|lobster|oyster|mussel|clam/i,
+    /deli\s*(meat|slice|ham|turkey|chicken)/i,
+    /turkey\s*(whole|breast|thigh)/i,
+    /lamb\s*(chop|leg|rack|shoulder)/i,
+    /hot\s*dog|wiener/i,
+    /\bham\b/i,
+    /seafood/i,
+    /fish\s+(fillet|steak|cake)/i,
+  ],
+  'Produce': [
+    /apple|orange|banana|grape|strawberr|blueberr|raspberr|blackberr|mango|pineapple|melon|watermelon|cantaloupe|peach|pear|plum|cherry|kiwi|avocado|lemon|lime|grapefruit|tangerine|clementine/i,
+    /tomato|potato|onion|garlic|pepper|bell\s*pepper|hot\s*pepper|jalapen|habanero|scotch\s*bonnet|carrot|broccoli|cauliflower|lettuce|spinach|kale|celery|cucumber|zucchini|squash|eggplant|corn|mushroom|asparagus|green\s*bean|snap\s*pea|sweet\s*potato|yam|beet|turnip|radish|cabbage|bok\s*choy|pak\s*choi|ginger|parsnip|leek|fennel/i,
+    /fresh\s+(herb|basil|cilantro|parsley|mint|dill|rosemary|thyme)/i,
+    /salad\s+kit|pre-?washed\s+salad|spring\s+mix/i,
+    /green\s+onion|scallion|shallot/i,
+    /produce\b/i,
+    /vegetable|fruit\s+bag|fruit\s+basket/i,
+  ],
+  'Dairy': [
+    /milk\s*(\d|%|litre|L\b)/i,
+    /\bmilk\b/i,
+    /egg|dozen/i,
+    /butter\b/i,
+    /cheese\s*(slice|block|shred|ball|wedge|stick|crumble)/i,
+    /\bcheese\b/i,
+    /cheddar|mozzarella|parmesan|gouda|swiss|brie|camembert|feta|gorgonzola|stilton|havarti|emmental|gruy[eè]re|pepper\s*jack|monterey\s*jack/i,
+    /yogurt|yoghurt|siggi/i,
+    /cream\s+(cheese|cheese\s+spread|fraiche)/i,
+    /sour\s+cream/i,
+    /whipping\s+cream|heavy\s+cream/i,
+    /ice\s+cream|gelato|sorbet/i,
+    /coffee\s+cream|half\s+and\s+half/i,
+    /balderson/i,
+    /lactantia|gay\s*lea|natrel/i,
+  ],
+  'Bakery': [
+    /bread\s*(loaf|slice|white|whole\s*wheat|rye|sourdough|multigrain)?/i,
+    /bun|roll|brioche|bagel|english\s+muffin|pita|naan|tortilla|wrap/i,
+    /croissant|pastry|danish|donut|muffin|scone/i,
+    /cake|cupcake|pie\s*(crust|shell)?/i,
+    /cookie\b|biscuit\b/i,
+    /cracker/i,
+    /artisan\s+bread/i,
+    /gluten.free\s+(bread|bun|wrap)/i,
+  ],
+  'Frozen': [
+    /frozen\s+(meal|pizza|entree|dinner|lasagna|appetizer|snack)/i,
+    /frozen\s+(vegetable|fruit|berry|edamame|corn|pea|broccoli)/i,
+    /frozen\s+(fish|shrimp|chicken|beef|meat)/i,
+    /pizza\s*(frozen|take\s+and\s+bake)/i,
+    /tater\s+tot|hash\s+brown\s+frozen|frozen\s+fries|french\s+fries\s+frozen/i,
+    /ice\s+cream|frozen\s+yogurt|popsicle|novelty\s+bar/i,
+    /edamame/i,
+  ],
+  'Pantry': [
+    /classico|pasta\s+sauce|marinara|tomato\s+sauce|tomato\s+paste/i,
+    /olive\s+oil|vegetable\s+oil|canola\s+oil|coconut\s+oil|avocado\s+oil/i,
+    /pasta\s*(penne|spaghetti|linguine|fettuccine|rotini|farfalle|rigatoni|macaroni)|macaroni|noodle/i,
+    /\brice\b|basmati|jasmine\s+rice|long\s+grain|brown\s+rice/i,
+    /canned\s+(tomato|bean|corn|tuna|salmon|sardine|chickpea|lentil|soup)/i,
+    /dried\s+(bean|lentil|chickpea|pea)/i,
+    /flour\b|no\s*name\s*flour|all.purpose\s*flour/i,
+    /sugar\b|brown\s+sugar|icing\s+sugar/i,
+    /salt\b|pepper\b|spice|seasoning|herbs? de/i,
+    /vinegar/i,
+    /soy\s+sauce|fish\s+sauce|oyster\s+sauce|hoisin|hot\s+sauce|sriracha|tabasco/i,
+    /ketchup|mustard|mayonnaise|relish/i,
+    /peanut\s+butter|almond\s+butter|sunflower\s+seed\s+butter/i,
+    /jam|jelly|marmalade|honey|maple\s+syrup|agave/i,
+    /cereal|oatmeal|granola|muesli/i,
+    /chips?|corn\s+chip|tortilla\s+chip|que\s+pasa|doritos|lays|kettle\s+chip/i,
+    /cracker\s+(box|sleeve)/i,
+    /nut\s+(mixed|cashew|almond|walnut|pecan|peanut\s+bag)/i,
+    /trail\s+mix|granola\s+bar|energy\s+bar/i,
+    /chocolate\s*(bar|dark|milk|chip|fondue)/i,
+    /swiss\s+delice|lindt|ghirardelli/i,
+    /soup\s+(can|broth|stock|condensed)/i,
+    /coconut\s+milk|coconut\s+cream/i,
+    /tomato\s+(diced|whole\s+peeled|crushed|stewed)/i,
+    /salsa\b/i,
+    /bbq\s+sauce/i,
+    /breadcrumb|panko/i,
+    /baking\s+(powder|soda)|yeast\b|vanilla\s+extract/i,
+    /protein\s+powder|nutritional\s+yeast/i,
+    /kimchi|miso|tahini|hummus/i,
+  ],
+  'Beverages': [
+    /coffee\s*(bean|ground|instant|pod|k-cup)/i,
+    /tea\s*(bag|loose|green|black|herbal|chai)/i,
+    /juice\s*(orange|apple|grape|mango|blend)|orange\s+juice/i,
+    /sparkling\s+water|mineral\s+water|water\s+\d/i,
+    /kombucha|kefir\s+(drink)/i,
+    /protein\s+(shake|drink)/i,
+    /coconut\s+water/i,
+    /sports?\s+drink|gatorade|powerade/i,
+    /energy\s+drink(?!.*alcohol)/i,
+    /soda\s+water|club\s+soda|tonic\s+water/i,
+    /pop\b|cola\b|pepsi|coca.cola|7up|sprite|ginger\s+ale/i,
+    /lemonade|iced\s+tea|ice\s+tea/i,
+    /smoothie\b/i,
+  ],
+};
+
+// Staples from preferences (for ranking boost)
+const STAPLES_PATTERNS = [
+  /chicken\s+thigh/i,
+  /classico/i,
+  /scotch\s+bonnet/i,
+  /\bmilk\b/i,
+  /\begg(s)?\b/i,
+  /\bbutter\b/i,
+  /siggi/i,
+  /gorgonzola/i,
+  /balderson/i,
+  /swiss\s+delice/i,
+  /que\s+pasa/i,
+  /no\s*name\s*flour/i,
 ];
 
-// Category classification
-function categorize(name, brand = '') {
-  const text = `${name} ${brand || ''}`.toLowerCase();
-
-  if (/chicken|beef|pork|lamb|turkey|salmon|shrimp|prawn|\bfish\b|seafood|steak|roast|\bham\b|sausage|bacon|pepperoni|deli meat|\bmeat\b|\bloin\b|brisket|ribeye|sirloin|\bcod\b|\btuna\b|tilapia|crab|lobster|\bclam\b(?!shell)|oyster|scallop|mussel|halibut|trout|snapper|\bmahi\b|\bperch\b|catfish|haddock|anchovy|sardine|smoked salmon|\blox\b/.test(text)) {
-    return 'Meat & Seafood';
-  }
-  // Bakery first so "Banana Cake", "Butter Croissants" → Bakery, not Produce/Dairy
-  if (/\bbreads?\b|\bbagels?\b|\bbuns?\b|\bmuffins?\b|\bcroissants?\b|\bcakes?\b(?! mix)|\bcookies?\b|\bpastry\b|\bpastries\b|\bdonuts?\b|\bdoughnuts?\b|\bbaguettes?\b|\bloafs?\b|\bloaves\b|\bpita\b|\btortillas?\b|\brolls?\b(?! on)|\bpretzels?\b|\bbrioche\b|\bfocaccia\b|\bnaan\b|\bchapati\b|\brye\b|\bsourdough\b|\bcake mix\b|\bphyllo\b|\bmochi\b/.test(text)) {
-    return 'Bakery';
-  }
-  // Produce before Dairy so "Butter Gold Potatoes" goes to Produce, not Dairy
-  if (/\bapple\b(?! juice)|\borange\b(?! juice)|\bbanana\b|\blemon\b|\blime\b|\bberr(y|ies)\b|\bgrape(s)?\b|\bmango\b|\bpineapple\b|\bavocado\b|\btomato\b|\blettuce\b|\bspinach\b|\bkale\b|\bbroccoli\b|\bcarrot\b|\bcucumber\b|\bpepper\b(?! oni)|\bonion\b|\bgarlic\b|\bpotat(o|oes)\b|\bmushroom\b|\bzucchini\b|\bcelery\b|\basparagus\b|\bvegetable\b|\bfruit\b(?! cake)|\bsalad\b|\bcabbage\b|\bcorn\b(?! (chip|starch|dog))|\bbeans?\b|\bpeas?\b|\bsquash\b|\byam\b|\bfennel\b|\bartichoke\b|\bleek\b|\bradish\b|\bbeet\b|\bturnip\b|\bparsnip\b|\barugula\b|\beggplant\b|\bchili\b|\bjalapeno?\b|\bhabanero\b|scotch bonnet/.test(text)) {
-    return 'Produce';
-  }
-  if (/\bmilk\b(?! chocolate| tea)|\bcheese\b|(?<!peanut |almond )\bbutter\b(?! (tart|gold))|\byogurt\b|\bcream\b(?! puff)|\beggs?\b(?! noodle| roll|\s*fried)|\bmargarine\b|sour cream|whipped cream|\bbrie\b|\bcheddar\b|\bmozzarella\b|\bparmesan\b|\bfeta\b|\bgouda\b|cream cheese|ice cream|\bgelato\b|\bsorbet\b|\bdairy\b|\bkefir\b|cottage cheese/.test(text)) {
-    return 'Dairy';
-  }
-  // Beverages - check after bakery to avoid "water cracker" going to beverages
-  if (/\bjuice\b|\bwater\b(?! cracker)|\bsoda\b|\bpop\b(?! corn)|\bdrink\b|\bbeverage\b|\bcoffee\b(?! cake)|\btea\b(?! towel)|\bkombucha\b|\bsmoothie\b|\blemonade\b|\bsparkling\b|\benergy drink\b/.test(text)) {
-    return 'Beverages';
-  }
-  if (/\bfrozen\b|\bpizza\b|\bfries\b|\bnugget\b|\bwaffle\b|\bpancake\b|\bburrito\b|\blasagna\b|\bpot pie\b|\bedamame\b/.test(text)) {
-    return 'Frozen';
-  }
-  if (/\bpasta\b|\brice\b|\bsauce\b|\boil\b|\bvinegar\b|\bflour\b|\bsugar\b|\bsalt\b|\bspice\b|\bseasoning\b|\bcanned\b|\bsoup\b|\bbroth\b|\bstock\b|\bcereal\b|\boatmeal\b|\bgranola\b|\bchip\b|\bcracker\b|\bnut\b|\bdried\b|\bketchup\b|\bmustard\b|\bmayo\b|\bmayonnaise\b|\bcondiment\b|\bjam\b|\bhoney\b|\bsyrup\b|peanut butter|almond butter|\btahini\b|\bhummus\b|\bsalsa\b|\bguacamole\b|\bdressing\b|\bmarinade\b|coconut milk|\blentil\b|\bchickpea\b|\bquinoa\b|\bcouscous\b|\bbarley\b|\bpopcorn\b|trail mix/.test(text)) {
-    return 'Pantry';
-  }
-  return null; // unknown — skip
+function isNonFood(item) {
+  const text = `${item.name || ''} ${item.brand || ''}`;
+  return NON_FOOD_PATTERNS.some(p => p.test(text));
 }
 
-function isSkipped(name, brand = '') {
-  const text = `${name} ${brand || ''}`;
-  return SKIP_PATTERNS.some(re => re.test(text));
-}
-
-function isStaple(name, brand = '') {
-  const text = `${name} ${brand || ''}`;
-  for (const s of STAPLES) {
-    if (s.pattern.test(text)) return s.label;
+function categorize(item) {
+  const text = `${item.name || ''} ${item.brand || ''}`;
+  for (const [cat, patterns] of Object.entries(CATEGORIES)) {
+    if (patterns.some(p => p.test(text))) return cat;
   }
   return null;
 }
 
-function formatPrice(item) {
-  if (!item.price) return null;
-  const p = parseFloat(item.price);
-  const unit = item.price_unit ? `/${item.price_unit}` : '';
-  return `$${p.toFixed(2)}${unit}`;
+function isStaple(item) {
+  const text = `${item.name || ''} ${item.brand || ''}`;
+  return STAPLES_PATTERNS.some(p => p.test(text));
 }
 
-function main() {
-  const raw = JSON.parse(readFileSync(RAW_PATH, 'utf8'));
+function discountPct(item) {
+  if (!item.original_price || !item.price) return 0;
+  const orig = parseFloat(String(item.original_price).replace(/[^0-9.]/g, ''));
+  const sale = parseFloat(String(item.price).replace(/[^0-9.]/g, ''));
+  if (!orig || !sale || orig <= sale) return 0;
+  return Math.round((1 - sale / orig) * 100);
+}
 
-  const stats = {};
-  const categories = {
-    'Meat & Seafood': [],
-    'Produce': [],
-    'Dairy': [],
-    'Bakery': [],
-    'Frozen': [],
-    'Pantry': [],
-    'Beverages': [],
-  };
+// --- Build store map, applying deduplication rules ---
+const storeData = {};
+for (const store of batch) {
+  const name = store.store_name;
+  if (SKIP_STORES.has(name)) continue;
+  if (name === SOBEYS_ALIAS) continue; // drop Sobeys, keep Safeway
+  storeData[name] = store;
+}
 
-  // Track items seen to deduplicate across stores
-  const seenItems = new Map(); // normalized name -> best entry
+// --- Process items ---
+// Key: normalized item name → best deal entry
+const itemMap = new Map();
 
-  for (const store of raw) {
-    const storeName = store.store_name;
-    if (SKIP_STORES.has(storeName)) {
-      stats[storeName] = { kept: 0, dropped: store.items.length, reason: 'store skipped' };
+const stats = {};
+
+for (const [storeName, store] of Object.entries(storeData)) {
+  stats[storeName] = { kept: 0, dropped: 0 };
+
+  for (const item of store.items) {
+    if (isNonFood(item)) {
+      stats[storeName].dropped++;
+      continue;
+    }
+    const cat = categorize(item);
+    if (!cat) {
+      stats[storeName].dropped++;
       continue;
     }
 
-    let kept = 0, dropped = 0;
+    // Normalize name key for deduplication
+    const nameKey = `${cat}::${(item.name || '').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()}`;
 
-    for (const item of store.items) {
-      if (!item.name || !item.price) { dropped++; continue; }
+    const entry = {
+      name: item.name,
+      brand: item.brand || null,
+      price: item.price,
+      original_price: item.original_price || null,
+      store: storeName,
+      category: cat,
+      discount_pct: discountPct(item),
+      is_staple: isStaple(item),
+      sale_start: store.valid_from,
+      sale_end: store.valid_to,
+      image_url: item.image_url || item.cut_out_image_url || null,
+    };
 
-      const name = item.name.trim();
-      const brand = item.brand ? item.brand.trim() : '';
-
-      if (isSkipped(name, brand)) { dropped++; continue; }
-
-      const cat = categorize(name, brand);
-      if (!cat) { dropped++; continue; }
-
-      const stapleLabel = isStaple(name, brand);
-      const discount = item.discount || 0;
-      const priceFormatted = formatPrice(item);
-
-      const entry = {
-        name,
-        brand: brand || undefined,
-        price: priceFormatted,
-        original_price: item.original_price ? `$${parseFloat(item.original_price).toFixed(2)}` : undefined,
-        discount: discount || undefined,
-        store: storeName,
-        staple: stapleLabel || undefined,
-        category: cat,
-        image_url: item.image_url || undefined,
-        _raw_price: parseFloat(item.price),
-      };
-
-      // Deduplication: normalize key = lowercase name
-      const key = `${cat}::${name.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-      const existing = seenItems.get(key);
-      if (existing) {
-        // Keep the cheaper/better deal
-        if (entry._raw_price < existing._raw_price) {
-          entry._also = `also $${existing._raw_price.toFixed(2)} @ ${existing.store}`;
-          seenItems.set(key, entry);
-          existing._replaced = true;
-        } else {
-          entry._also_note = `also $${entry._raw_price.toFixed(2)} @ ${storeName}`;
-          existing._also = entry._also_note;
-          dropped++;
-          continue;
-        }
+    const existing = itemMap.get(nameKey);
+    if (!existing) {
+      itemMap.set(nameKey, entry);
+      stats[storeName].kept++;
+    } else {
+      // Keep best price; track alternatives
+      const existingSale = parseFloat(String(existing.price || '').replace(/[^0-9.]/g, '')) || Infinity;
+      const newSale = parseFloat(String(entry.price || '').replace(/[^0-9.]/g, '')) || Infinity;
+      if (newSale < existingSale) {
+        const altStore = existing.store;
+        const altPrice = existing.price;
+        entry.alternatives = existing.alternatives || [];
+        entry.alternatives.push({ store: altStore, price: altPrice });
+        itemMap.set(nameKey, entry);
+        stats[storeName].kept++;
+        // Don't decrement the other store — it contributed an alternative
       } else {
-        seenItems.set(key, entry);
+        // Add as alternative to existing
+        if (!existing.alternatives) existing.alternatives = [];
+        existing.alternatives.push({ store: storeName, price: entry.price });
+        // Count as kept for this store (it contributed)
+        stats[storeName].kept++;
       }
-
-      categories[cat].push(entry);
-      kept++;
-    }
-
-    stats[storeName] = { kept, dropped };
-  }
-
-  // Sort each category: staples first, then by discount %, then by name
-  for (const cat of Object.keys(categories)) {
-    categories[cat] = categories[cat]
-      .filter(i => !i._replaced)
-      .sort((a, b) => {
-        const aStaple = a.staple ? 1 : 0;
-        const bStaple = b.staple ? 1 : 0;
-        if (aStaple !== bStaple) return bStaple - aStaple;
-        const aDisc = a.discount || 0;
-        const bDisc = b.discount || 0;
-        if (aDisc !== bDisc) return bDisc - aDisc;
-        return a.name.localeCompare(b.name);
-      })
-      .slice(0, 20); // cap at 20 per category
-  }
-
-  // Clean up internal fields
-  for (const items of Object.values(categories)) {
-    for (const item of items) {
-      delete item._raw_price;
-      delete item._replaced;
-      delete item._also_note;
     }
   }
-
-  const result = {
-    date: new Date().toISOString().slice(0, 10),
-    categories,
-  };
-
-  writeFileSync(OUT_PATH, JSON.stringify(result, null, 2));
-
-  // Print summary
-  console.log('\n=== Classification Summary ===\n');
-  for (const [store, s] of Object.entries(stats)) {
-    const reason = s.reason ? ` (${s.reason})` : '';
-    console.log(`  ${store}: ${s.kept} kept, ${s.dropped} dropped${reason}`);
-  }
-
-  console.log('\nCategory totals:');
-  let total = 0;
-  for (const [cat, items] of Object.entries(categories)) {
-    console.log(`  ${cat}: ${items.length}`);
-    total += items.length;
-  }
-  console.log(`  TOTAL: ${total} items kept\n`);
-  console.log(`Written to ${OUT_PATH}`);
 }
 
-main();
+// --- Bucket into categories, rank, cap ---
+const buckets = {};
+for (const cat of Object.keys(CATEGORIES)) buckets[cat] = [];
+
+for (const item of itemMap.values()) {
+  if (buckets[item.category]) buckets[item.category].push(item);
+}
+
+const CAP = 20;
+const result = {};
+
+for (const [cat, items] of Object.entries(buckets)) {
+  // Sort: staples first, then by discount %, then alphabetical
+  items.sort((a, b) => {
+    if (a.is_staple && !b.is_staple) return -1;
+    if (!a.is_staple && b.is_staple) return 1;
+    // Among items with original price, rank by discount %
+    if (a.discount_pct !== b.discount_pct) return b.discount_pct - a.discount_pct;
+    return (a.name || '').localeCompare(b.name || '');
+  });
+
+  const capped = items.slice(0, CAP);
+  if (capped.length > 0) result[cat] = capped;
+}
+
+const today = new Date().toISOString().slice(0, 10);
+const curated = { date: today, categories: result };
+fs.writeFileSync(CURATED_OUTPUT, JSON.stringify(curated, null, 2));
+
+// Report
+console.log('\n--- Phase 2 Classification Report ---');
+let totalKept = 0, totalDropped = 0;
+for (const [store, s] of Object.entries(stats)) {
+  console.log(`  ${store}: ${s.kept} kept, ${s.dropped} dropped`);
+  totalKept += s.kept;
+  totalDropped += s.dropped;
+}
+console.log(`\n  Sobeys: 0 kept (deduplicated into Safeway)`);
+console.log(`  Canadian Tire / Co-op Wine Spirits Beer / Sobeys & Safeway Liquor: skipped entirely`);
+console.log(`\n  Total kept: ${totalKept}, dropped: ${totalDropped}`);
+console.log('\n--- Category Totals (after cap) ---');
+for (const [cat, items] of Object.entries(result)) {
+  console.log(`  ${cat}: ${items.length} items`);
+}
+console.log(`\nWritten to ${CURATED_OUTPUT}`);
